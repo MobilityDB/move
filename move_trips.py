@@ -32,10 +32,17 @@ to the exclusive bounds, the step interpolation, the single instants and the
 radii that #MoveTrajectoryItem draws. The module imports nothing of QGIS.
 """
 
+import json
+import re
+from urllib.parse import quote, urljoin
+
 import numpy as np
 
 # The origin of the timestamps of MEOS, in microseconds since the Unix epoch
 MEOS_EPOCH = 946684800000000
+
+# The media type of a value in the binary format MEOS gives every type
+BINARY_MEDIA = 'application/octet-stream'
 
 
 class PyMeosMissing(Exception):
@@ -75,9 +82,15 @@ class TripsReader:
         self._x, self._y, self._t, self._r = [], [], [], []
         self._counts, self._lower, self._upper, self._step = [], [], [], []
 
-    def add(self, wkb):
-        """Decode a value from its WKB, extended to hold its SRID."""
+    def add(self, wkb, srid=None):
+        """Decode a value from its WKB.
+
+        :param srid: the SRID of the value, None when its WKB is extended to
+            hold it
+        """
         temp = self._meos.temporal_from_wkb(bytes(wkb))
+        if srid is not None:
+            temp = self._meos.tspatial_set_srid(temp, srid)
         self._srids.add(self._meos.tspatial_srid(temp))
         self._values += 1
         point, radius = temp, None
@@ -185,6 +198,69 @@ def read_trips_file(path, canceled=lambda: False):
             except Exception as e:
                 # MEOS raises exceptions of its own
                 raise ValueError(f"line {number}: {e}") from e
+    return reader.trips()
+
+
+def crs_srid(uri):
+    """The SRID of a coordinate reference system named as OGC API names one.
+
+    :raises ValueError: for a system that is not of EPSG
+    """
+    if uri.endswith('/CRS84'):
+        return 4326
+    code = re.search(r'/EPSG/[^/]+/(\d+)$', uri)
+    if code is None:
+        raise ValueError(f"the reference system {uri} has no EPSG code")
+    return int(code.group(1))
+
+
+def read_trips_collection(url, get, canceled=lambda: False):
+    """The temporal points of the moving features of a collection of
+    MobilityAPI, in the binary format, or None when canceled. The features are
+    listed page by page without their geometry, which a server that does not
+    know exclude-properties answers with them, and the collection states the
+    SRID, which the binary format leaves out.
+
+    :param url: the URL of the collection
+    :param get: the function answering the bytes at a URL in a media type,
+        empty for a feature without a value
+    :raises ValueError: naming the first feature that holds no temporal point
+    """
+    def document(address):
+        try:
+            answer = json.loads(get(address, 'application/json'))
+        except ValueError as e:
+            raise ValueError(f"{address} answers no JSON") from e
+        if not isinstance(answer, dict):
+            raise ValueError(f"{address} answers no JSON object")
+        return answer
+
+    reader = TripsReader()
+    url = url.rstrip('/')
+    crs = document(url).get('crs')
+    if not crs:
+        raise ValueError(f"{url} is no collection of MobilityAPI")
+    srid = crs_srid(crs[0])
+    page = f"{url}/items?exclude-properties=geometry"
+    while page is not None:
+        items = document(page)
+        for feature in items.get('features', []):
+            if canceled():
+                return None
+            fid = quote(str(feature['id']), safe='')
+            value = get(f"{url}/items/{fid}/tgsequence", BINARY_MEDIA)
+            if not value:
+                continue
+            try:
+                reader.add(value, srid)
+            except Exception as e:
+                # MEOS raises exceptions of its own
+                raise ValueError(f"feature {feature['id']}: {e}") from e
+        # The link to the next page, which the last page has not, may be a
+        # path from the origin of the server
+        page = next((urljoin(page, link['href'])
+                     for link in items.get('links', [])
+                     if link.get('rel') == 'next'), None)
     return reader.trips()
 
 

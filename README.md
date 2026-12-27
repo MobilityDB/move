@@ -110,7 +110,13 @@ Temporal geometry columns are always loaded as layers.
 *Open Trips File*, in the *Database > Move* menu, draws the temporal points of a file as *Fast preview* draws those of a query, without a database.
 The file holds one *tgeompoint* or *tgeogpoint* per line in extended hex WKB, as the function `asHexEWKB` of MobilityDB writes it.
 The map zooms to the trips and the temporal controller takes their period.
-Opening another file or executing a query removes the points.
+Opening other trips or executing a query removes the points.
+
+### Trips from MobilityAPI
+
+*Open Trips Collection*, in the *Database > Move* menu, draws the temporal points of a collection of [MobilityAPI](https://github.com/MobilityDB/MobilityAPI) in the same way.
+It asks for the URL of the collection, such as `http://localhost:8088/collections/ships`, and reads the temporal point of each feature in the binary format of MEOS.
+The requests follow the network settings of QGIS.
 
 ### Refresh Layer
 

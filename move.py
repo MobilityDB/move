@@ -28,6 +28,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 from qgis.PyQt.QtWidgets import QFileDialog
+from qgis.PyQt.QtWidgets import QInputDialog
 
 from qgis.core import Qgis
 from qgis.core import QgsApplication
@@ -52,6 +53,7 @@ from .move_dockwidget import MoveDockWidget
 from .move_query import MoveQuery
 from .move_query import TCIRCLE_TYPES
 from .move_query import TGEOM_CASTS
+from .move_task import MoveCollectionTask
 from .move_task import MoveFileTask
 from .move_task import MoveGeomTask
 from .move_task import MoveTripsTask
@@ -200,6 +202,12 @@ class Move:
             icon_path,
             text=self.tr(u'Open Trips File'),
             callback=self.open_trips_file,
+            add_to_toolbar=False,
+            parent=self.iface.mainWindow())
+        self.add_action(
+            icon_path,
+            text=self.tr(u'Open Trips Collection'),
+            callback=self.open_trips_collection,
             add_to_toolbar=False,
             parent=self.iface.mainWindow())
 
@@ -567,24 +575,40 @@ class Move:
         if path:
             self.load_trips_file(path)
 
+    def open_trips_collection(self):
+        self.run()
+        url, accepted = QInputDialog.getText(
+            self.iface.mainWindow(), self.tr(u'Open Trips Collection'),
+            self.tr(u'URL of a collection of MobilityAPI:'))
+        if accepted and url.strip():
+            self.load_trips_collection(url.strip())
+
     # Draw the temporal points of a file as Fast preview draws those of a query
     def load_trips_file(self, path):
+        self.load_trips(MoveFileTask, path)
+
+    # As #load_trips_file, for a collection of MobilityAPI
+    def load_trips_collection(self, url):
+        self.load_trips(MoveCollectionTask, url.rstrip('/'))
+
+    # The last part of a path or of a URL names the trips
+    def load_trips(self, task, path):
         name = os.path.basename(path)
 
         def failed(msg):
             self.raise_error(f"{name}: {msg}")
 
-        self.tm.addTask(MoveFileTask(
-            f"Move: Reading {name}", path, self.add_trips_file, failed))
+        self.tm.addTask(task(
+            f"Move: Reading {name}", path, self.add_trips, failed))
 
     # The canvas and the temporal controller take the extent and the period of
-    # the file, which no layer states
-    def add_trips_file(self, path, trips):
+    # the trips, which no layer states
+    def add_trips(self, path, trips):
         self.clean_fast_items()
         canvas = self.iface.mapCanvas()
         item = MoveTrajectoryItem(canvas, trips)
         name = os.path.basename(path)
-        self._fast_items[f"file_{path}"] = (name, item)
+        self._fast_items[f"trips_{path}"] = (name, item)
         canvas.setExtent(item.extent())
         canvas.refresh()
         controller = canvas.temporalController()
