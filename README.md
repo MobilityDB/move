@@ -8,6 +8,7 @@ This plugin allows users to query [MobilityDB](https://github.com/MobilityDB/Mob
 
  - [QGIS](https://www.qgis.org/en/site/) 3.40 or later
  - [MobilityDB](https://github.com/MobilityDB/MobilityDB)
+ - For *Fast preview*, [PyMEOS-CFFI](https://github.com/MobilityDB/PyMEOS-CFFI) 1.4 in the Python of QGIS; without it, *Fast preview* loads its columns as layers
 
 ## Installation steps
 
@@ -98,8 +99,8 @@ Each layer holds one feature per segment of the temporal geometries, carrying th
 
 ### Fast preview
 
-With *Fast preview* checked, the temporal point columns of the next executed query (*tgeompoint*, *tgeogpoint*, *tnpoint* and *tcbuffer*) are not loaded as layers: the plugin reads their materialized view once into memory and draws the points directly on the map canvas at each frame of the temporal controller, at the same positions as the layer would, without a map render job.
-On 5000 trajectories of 1230 instants each, a frame takes about 17 ms to compute and draw, against about 190 ms for the layer.
+With *Fast preview* checked, the temporal point columns of the next executed query (*tgeompoint*, *tgeogpoint*, *tnpoint* and *tcbuffer*) are not loaded as layers and create no materialized view: the plugin reads their values from the database, decodes them once with PyMEOS, and draws the points directly on the map canvas at each frame of the temporal controller, at the same positions as the layer would, without a map render job.
+On the 5439 ship trips of one day of AIS data, 7.5 million instants, the points load in about 8 seconds, against about 67 seconds for the layer, and a frame takes about 12 ms to compute and draw, against about 290 ms for the layer.
 The points have no layer in the layers panel, so they cannot be identified, selected, styled, listed in an attribute table or printed in a layout, and they are not saved with the project; executing another query removes them.
 They follow the CRS of the map canvas, except for a *tcbuffer*, which Fast preview draws only when the canvas is in the CRS of its data and otherwise loads as a layer.
 Temporal geometry columns are always loaded as layers.
