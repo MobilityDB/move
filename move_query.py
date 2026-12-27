@@ -1,6 +1,14 @@
 import psycopg
 import uuid
 
+from qgis.PyQt.QtCore import QTimeZone
+
+
+# The name of the time zone of QGIS, whose local time the fields of the views
+# of the temporal columns hold: a date and time field of QGIS is a local time
+def local_time_zone():
+    return bytes(QTimeZone.systemTimeZoneId()).decode()
+
 
 # The layer type of a PostGIS geometry type, None when no layer shows it
 def geom_type_family(geom_type):
@@ -357,8 +365,7 @@ class MoveQuery:
             {inner_sql}
         ), temp_2 as (
             select {cols}
-                shiftTime({self.column_names[col_id]},
-                    localtime - (current_time at time zone 'utc')::time){cast} as move_tpoint
+                {self.column_names[col_id]}{cast} as move_tpoint
             from temp_1
         ), temp_3 as (
             select {cols}
@@ -409,8 +416,8 @@ class MoveQuery:
             st_setsrid(st_makeline(case when cardinality(move_points) = 1
                 then move_points || move_points else move_points end),
                 SRID(move_piece)) as move_geom,{radius_col}
-            startTimestamp(move_piece) at time zone 'gmt' as move_start_t,
-            endTimestamp(move_piece) at time zone 'gmt' as move_end_t,
+            startTimestamp(move_piece) at time zone '{local_time_zone()}' as move_start_t,
+            endTimestamp(move_piece) at time zone '{local_time_zone()}' as move_end_t,
             move_lower_inc,
             move_upper_inc
         from temp_5"""
@@ -452,8 +459,7 @@ class MoveQuery:
                     then array[move_tgeom] else segments(move_tgeom) end) as move_seg
             from (
                 select {cols}
-                    shiftTime({self.column_names[col_id]},
-                        localtime - (current_time at time zone 'utc')::time) as move_tgeom
+                    {self.column_names[col_id]} as move_tgeom
                 from tracks
             ) shifted
         )
@@ -461,8 +467,8 @@ class MoveQuery:
             row_number() over () as move_id,
             {cols}
             startValue(move_seg){TGEOM_CASTS[self.column_types[col_id]]} as move_geom,
-            startTimestamp(move_seg) at time zone 'gmt' as move_start_t,
-            endTimestamp(move_seg) at time zone 'gmt' as move_end_t
+            startTimestamp(move_seg) at time zone '{local_time_zone()}' as move_start_t,
+            endTimestamp(move_seg) at time zone '{local_time_zone()}' as move_end_t
         from segs"""
         return sql
 
