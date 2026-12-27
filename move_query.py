@@ -3,25 +3,14 @@ import uuid
 
 from qgis.PyQt.QtCore import QTimeZone
 
+from .move_store import store_rows
 from .move_trips import TripsReader
 
 
-# The name of the time zone of QGIS, whose local time the fields of the views
+# The name of the time zone of QGIS, whose local time the fields of the layers
 # of the temporal columns hold: a date and time field of QGIS is a local time
 def local_time_zone():
     return bytes(QTimeZone.systemTimeZoneId()).decode()
-
-
-# The layer type of a PostGIS geometry type, None when no layer shows it
-def geom_type_family(geom_type):
-    geom_type = geom_type.lower()
-    if geom_type in ['point', 'multipoint']:
-        return 'multipoint'
-    if geom_type in ['linestring', 'multilinestring']:
-        return 'multilinestring'
-    if geom_type in ['polygon', 'multipolygon']:
-        return 'multipolygon'
-    return None
 
 
 # Temporal types drawn as a moving point, with the cast to tgeompoint that
@@ -49,8 +38,6 @@ TPOINT_CHUNK_SEGMENTS = 32
 class MoveQuery:
     def __init__(self, raw_sql):
         super(MoveQuery, self).__init__()
-        # Short enough for the views and their indexes to keep their names
-        # within the 63 bytes of a PostgreSQL identifier
         self.id = uuid.uuid4().hex[:12]
         self.raw_sql = raw_sql
         self.is_valid = True
@@ -186,91 +173,40 @@ class MoveQuery:
     def has_temp_columns(self):
         return len(self.temp_cols()) > 0
 
-    def create_geom_view(self, project_id, db):
-        select_sql = self.get_geom_select_sql()
-        view_name = f"move_{project_id}_geom_{self.id}"
-        sql = f"create materialized view {view_name} as ({select_sql})"
-        analyze_sql = f"analyze {view_name}"
-        geom_cols = self.geom_cols()
-        col_names = [self.column_names[col] for col in geom_cols]
-        srids = []
-        geom_types = []
-        with psycopg.connect(
-                host=db['host'],
-                port=db['port'],
-                dbname=db['database'],
-                user=db['username'],
-                password=db['password']) as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-                # The view is created in the current schema of the connection
-                cur.execute("select current_schema()")
-                schema = cur.fetchone()[0]
-                cur.execute(analyze_sql)
-                for col_name in col_names:
-                    sql = f"select distinct st_srid({col_name}), geometrytype({col_name}) from {view_name} where {col_name} is not null"
-                    cur.execute(sql)
-                    res = cur.fetchall()
-                    col_srids = set()
-                    col_geom_types = set()
-                    for srid, geom_type in res:
-                        col_srids.add(srid)
-                        family = geom_type_family(geom_type)
-                        if family:
-                            col_geom_types.add(family)
-                    if len(col_srids) > 1:
-                        raise ValueError(f"Geometry column {col_name} has multiple SRIDS: {str(col_srids)}")
-                    elif len(col_geom_types) == 0:
-                        raise ValueError(f"No supported geometry types in geometry column {col_name}")
-                    srids.append(col_srids.pop())
-                    geom_types.append(col_geom_types)
-                conn.commit()
-        return schema, view_name, col_names, srids, geom_types
+    # The name and type of each column that is neither spatial nor temporal
+    def fields(self):
+        return [(self.column_names[i], self.column_types[i])
+                for i in self.other_cols()]
 
-    def create_temporal_view(self, project_id, db, col_id):
-        if self.column_types[col_id] in TGEOM_CASTS:
-            select_sql = self.get_tgeom_select_sql(col_id)
-            view_name = f"move_{project_id}_tgeom_{str(col_id)}_{self.id}"
+    # Keep the geometry columns, or the temporal column of an identifier, in a
+    # GeoPackage, and answer its tables, or None once canceled answers true
+    def store(self, path, db, col_id, canceled):
+        if col_id is None:
+            names = [self.column_names[col] for col in self.geom_cols()]
+            return store_rows(path, db, self.get_geom_select_sql(),
+                              self.fields(), [(name, name) for name in names],
+                              canceled=canceled)
+        column_type = self.column_types[col_id]
+        times = [(name, 'timestamp without time zone')
+                 for name in ('move_start_t', 'move_end_t')]
+        fields = self.fields() + times
+        moving = column_type not in TGEOM_CASTS
+        if moving:
+            sql = self.get_tpoint_select_sql(col_id)
+            fields += [('move_lower_inc', 'boolean'),
+                       ('move_upper_inc', 'boolean')]
+            if column_type in TCIRCLE_TYPES:
+                fields.append(('move_radius', 'text'))
         else:
-            select_sql = self.get_tpoint_select_sql(col_id)
-            view_name = f"move_{project_id}_tpoint_{str(col_id)}_{self.id}"
-        sql = f"create materialized view {view_name} as ({select_sql})"
-        col_name = self.column_names[col_id]
-        srid_sql = f"select st_srid(move_geom) from {view_name} limit 1"
-        types_sql = f"select distinct geometrytype(move_geom) from {view_name}"
-        analyze_sql = f"analyze {view_name}"
-        startt_idx_sql = f"create index {view_name}_startt_idx on {view_name} (move_start_t)"
-        endt_idx_sql = f"create index {view_name}_endt_idx on {view_name} (move_end_t)"
-        geom_idx_sql = f"create index {view_name}_geom_idx on {view_name} using spgist (move_geom)"
-        srid = None
-        geom_types = set()
-        with psycopg.connect(
-                host=db['host'],
-                port=db['port'],
-                dbname=db['database'],
-                user=db['username'],
-                password=db['password']) as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-                # The view is created in the current schema of the connection
-                cur.execute("select current_schema()")
-                schema = cur.fetchone()[0]
-                cur.execute(srid_sql)
-                srid = cur.fetchone()[0]
-                cur.execute(types_sql)
-                for geom_type, in cur.fetchall():
-                    family = geom_type_family(geom_type)
-                    if family:
-                        geom_types.add(family)
-                cur.execute(analyze_sql)
-                cur.execute(startt_idx_sql)
-                cur.execute(endt_idx_sql)
-                cur.execute(geom_idx_sql)
-                conn.commit()
-        return schema, view_name, srid, geom_types
+            sql = self.get_tgeom_select_sql(col_id)
+        return store_rows(path, db, sql, fields,
+                          [('move_geom', self.column_names[col_id])],
+                          own_type=moving,
+                          indexed=[name for name, _ in times],
+                          canceled=canceled)
 
     # The temporal points of a column, decoded by PyMEOS as they arrive, or None
-    # once canceled answers true; connects as #create_temporal_view does
+    # once canceled answers true; connects as #store_rows does
     def read_trips(self, db, col_id, canceled):
         reader = TripsReader(self.column_types[col_id] in TCIRCLE_TYPES)
         with psycopg.connect(

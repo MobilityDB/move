@@ -32,32 +32,28 @@ from qgis.PyQt.QtWidgets import QInputDialog
 
 from qgis.core import Qgis
 from qgis.core import QgsApplication
-from qgis.core import QgsDataSourceUri
 from qgis.core import QgsGeometryGeneratorSymbolLayer
 from qgis.core import QgsMessageLog
 from qgis.core import QgsProject
-from qgis.core import QgsTask
-from qgis.core import QgsVectorLayer
 from qgis.core import QgsVectorLayerTemporalProperties
-from qgis.core import QgsWkbTypes
 
 # Initialize Qt resources from file resources.py
 from .resources import *
 
 # Import the code for the DockWidget
 import os.path
-import psycopg
 import uuid
 
 from .move_dockwidget import MoveDockWidget
 from .move_query import MoveQuery
 from .move_query import TCIRCLE_TYPES
 from .move_query import TGEOM_CASTS
+from .move_store import layer_source
+from .move_store import remove_unused
 from .move_task import MoveCollectionTask
 from .move_task import MoveFileTask
-from .move_task import MoveGeomTask
+from .move_task import MoveStoreTask
 from .move_task import MoveTripsTask
-from .move_task import MoveTTask
 from .move_trajectory_item import MoveTrajectoryItem
 
 
@@ -278,7 +274,7 @@ class Move:
             self.iface.addDockWidget(Qt.BottomDockWidgetArea, self.dockwidget)
             self.dockwidget.show()
 
-    # The identifier naming the materialized views of the current project,
+    # The identifier naming the folder of the files of the current project,
     # stored in the project so that it is kept when the project is saved and
     # reopened
     @property
@@ -321,88 +317,63 @@ class Move:
         self.current_db = db_name
         # TODO: Maybe display textboxes for username and password
 
-    def get_layer_view_names(self):
-        view_names = []
-        for layer in QgsProject.instance().mapLayers().values():
-            view_name = layer.customProperty('move/view_name')
-            if view_name is not None:
-                view_names.append(view_name)
-        view_name_strings = [f"'{name}'" for name in view_names]
-        view_names_string = ", ".join(view_name_strings)
-        return view_names_string
+    # The layers of the project that read a file of the plugin
+    def stored_layers(self):
+        return [layer for layer in QgsProject.instance().mapLayers().values()
+                if layer.customProperty('move/path') is not None]
 
-    # Refresh the materialized view of the active layer, then redraw the
-    # layers read from it, found as #get_layer_view_names finds them and
-    # repainted as #add_tpoint_layer repaints its layer
+    # Run the query of the active layer again, and have the layers that read
+    # the same file read the new rows
     def refresh(self):
         layer = self.iface.activeLayer()
         if layer is None:
             return
+        path = layer.customProperty('move/path')
+        if path is None:
+            self.msg(f"{layer.name()} is not a layer of a query", Qgis.Warning)
+            return
+        query = MoveQuery(layer.customProperty('move/sql'))
+        if not query.resolve_types(self.db):
+            self.msg(f"The query failed: {query.error_msg}", Qgis.Critical)
+            return
         self.dockwidget.button_refresh.setEnabled(False)
-        layer_name = layer.customProperty('move/view_name')
-        schema = layer.customProperty('move/schema', 'public')
-        select_sql = f'refresh materialized view "{schema}"."{layer_name}";'
+        col_id = layer.customProperty('move/col_id')
 
-        def run(task):
-            with psycopg.connect(
-                    host=self.db['host'],
-                    port=self.db['port'],
-                    dbname=self.db['database'],
-                    user=self.db['username'],
-                    password=self.db['password']) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(select_sql)
-                    conn.commit()
-
-        # Mirrors the redraw of #add_tpoint_layer for the layers of the view,
-        # whose rendering the map canvas otherwise keeps
-        def completed(exception):
+        def completed(db, query, params):
             self.dockwidget.button_refresh.setEnabled(True)
-            if exception is not None:
-                self.log(f"Exception: {exception}")
-                return
-            for project_layer in QgsProject.instance().mapLayers().values():
-                if project_layer.customProperty('move/view_name') == layer_name:
-                    project_layer.triggerRepaint()
+            tables = {table.name for table in params['tables']}
+            for stored in self.stored_layers():
+                if stored.customProperty('move/path') != path:
+                    continue
+                table = stored.customProperty('move/table')
+                if table not in tables:
+                    self.msg(f"{stored.name()} has no row any more and keeps "
+                             "those it had", Qgis.Warning)
+                    continue
+                stored.setDataSource(layer_source(params['path'], table),
+                                     stored.name(), 'ogr')
+                stored.setCustomProperty('move/path', params['path'])
+                stored.triggerRepaint()
+            self.clean_files()
 
-        if layer_name is not None:
-            task = QgsTask.fromFunction(
-                'Move: Refresh Active Layer', run, on_finished=completed)
-            self.tm.addTask(task)
-        else:
+        def failed(msg):
             self.dockwidget.button_refresh.setEnabled(True)
+            self.raise_error(msg)
 
-    # Drop unused materialized views
+        self.tm.addTask(MoveStoreTask(
+            'Move: Refresh Active Layer', query, self.project_id, self.db,
+            None if col_id is None else int(col_id), completed, failed))
+
+    # Remove the files no layer of the project reads
+    def clean_files(self):
+        remove_unused(self.project_id, [
+            layer.customProperty('move/path')
+            for layer in self.stored_layers()])
+
+    # The Fast preview items of the previous query go with its files
     def clean(self):
-        # The Fast preview items of the previous query go with its views
         self.clean_fast_items()
-        select_sql = f"""
-            select 'drop materialized view ' || quote_ident(nspname) || '.'
-                || quote_ident(relname) || ';'
-            from pg_class join pg_namespace on pg_namespace.oid = relnamespace
-            where relkind = 'm'
-            and relname like 'move@_{self.project_id}@_%' escape '@'
-        """
-
-        view_names = self.get_layer_view_names()
-        if view_names:
-            select_sql += f" and relname not in ({view_names})"
-
-        try:
-            with psycopg.connect(
-                    host=self.db['host'],
-                    port=self.db['port'],
-                    dbname=self.db['database'],
-                    user=self.db['username'],
-                    password=self.db['password']) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(select_sql)
-                    drop_sqls = cur.fetchall()
-                    for drop_sql, in drop_sqls:
-                        cur.execute(drop_sql)
-                    conn.commit()
-        except psycopg.Error as e:
-            pass
+        self.clean_files()
 
     def set_execute_enabled(self, enabled=True):
         self.dockwidget.button_execute.setEnabled(enabled)
@@ -458,8 +429,8 @@ class Move:
                 self.report_layers(query)
 
         def tpoint_layer_task(col):
-            return MoveTTask(
-                f"Move: Creating tpoint view {col}", query,
+            return MoveStoreTask(
+                f"Move: Reading temporal points {col}", query,
                 self.project_id, self.db, col,
                 finished(self.add_tpoint_layer), failed)
 
@@ -477,15 +448,15 @@ class Move:
 
         tasks = []
         if query.has_geom_columns():
-            tasks.append(MoveGeomTask("Move: Creating geom view", query,
-                                      self.project_id, self.db,
-                                      finished(self.add_geom_layers), failed))
+            tasks.append(MoveStoreTask(
+                "Move: Reading geometries", query, self.project_id, self.db,
+                None, finished(self.add_geom_layers), failed))
         if query.has_temp_columns():
             temp_cols = query.temp_cols()
             for col in temp_cols:
                 if query.column_types[col] in TGEOM_CASTS:
-                    tasks.append(MoveTTask(
-                        f"Move: Creating tgeom view {col}", query,
+                    tasks.append(MoveStoreTask(
+                        f"Move: Reading temporal geometries {col}", query,
                         self.project_id, self.db, col,
                         finished(self.add_tgeom_layer), failed))
                 elif self.fast_preview_enabled():
@@ -499,12 +470,12 @@ class Move:
             start(task)
 
     # State the layers a query created, found by the identifier of the query
-    # that ends the names of their views
+    # that starts the names of their files
     def report_layers(self, query):
         layers = [
-            layer for layer in QgsProject.instance().mapLayers().values()
-            if (layer.customProperty('move/view_name') or '').endswith(
-                f"_{query.id}")
+            layer for layer in self.stored_layers()
+            if os.path.basename(layer.customProperty('move/path')).startswith(
+                f"{query.id}_")
         ]
         items = [
             (name, item) for key, (name, item) in self._fast_items.items()
@@ -528,30 +499,24 @@ class Move:
             self.log("Unknown error")
             self.msg("Unknown error", Qgis.Critical)
 
+    # Add a layer reading a table of a #MoveStoreTask, or answer None
+    def add_stored_layer(self, query, params, table):
+        layer = self.iface.addVectorLayer(
+            layer_source(params['path'], table.name), table.column, 'ogr')
+        if not layer or not layer.isValid():
+            self.msg(f"Layer {table.column} failed to load", Qgis.Critical)
+            return None
+        layer.setName(table.column)
+        layer.setCustomProperty('move/path', params['path'])
+        layer.setCustomProperty('move/table', table.name)
+        layer.setCustomProperty('move/sql', query.raw_sql)
+        if params['col_id'] is not None:
+            layer.setCustomProperty('move/col_id', params['col_id'])
+        return layer
+
     def add_geom_layers(self, db, query, params):
-        view_name = params['view_name']
-        col_names = params['col_names']
-        srids = params['srids']
-        geom_types = params['geom_types']
-        for i in range(len(col_names)):
-            col_types = geom_types[i]
-            for col_type in col_types:
-                uri = QgsDataSourceUri()
-                uri.setConnection(db['host'], db['port'], db['database'],
-                                  db['username'], db['password'],
-                                  QgsDataSourceUri.SslDisable)
-                uri.setDataSource(params['schema'], view_name, col_names[i], "", "move_id")
-                uri.setSrid(str(srids[i]))
-                uri.setWkbType(QgsWkbTypes.parseType(col_type))
-                layer_name = col_names[i]
-                layer = self.iface.addVectorLayer(uri.uri(), layer_name,
-                                                  "postgres")
-                if not layer or not layer.isValid():
-                    self.msg(f"Layer {layer_name} failed to load", Qgis.Critical)
-                else:
-                    layer.setCustomProperty('move/schema', params['schema'])
-                    layer.setCustomProperty('move/view_name', view_name)
-                    layer.setCustomProperty('move/sql', query.raw_sql)
+        for table in params['tables']:
+            self.add_stored_layer(query, params, table)
 
     # Draw the temporal points a #MoveTripsTask decoded, and answer why when
     # Fast preview cannot
@@ -618,24 +583,8 @@ class Move:
                  Qgis.Success)
 
     def add_tpoint_layer(self, db, query, params):
-        view_name = params['view_name']
-        uri = QgsDataSourceUri()
-        uri.setConnection(db['host'], db['port'], db['database'],
-                          db['username'], db['password'],
-                          QgsDataSourceUri.SslDisable)
-        uri.setDataSource(params['schema'], view_name, "move_geom", "", "move_id")
-        uri.setSrid(str(params['srid']))
-        uri.setWkbType(QgsWkbTypes.LineStringM)
-        # The extent comes from the statistics of the view, not a scan of it
-        uri.setUseEstimatedMetadata(True)
-        layer_name = query.column_names[params['col_id']]
-        layer = self.iface.addVectorLayer(uri.uri(), layer_name, "postgres")
-        if not layer or not layer.isValid():
-            self.msg(f"Layer {layer_name} failed to load", Qgis.Critical)
-        else:
-            layer.setCustomProperty('move/schema', params['schema'])
-            layer.setCustomProperty('move/view_name', view_name)
-            layer.setCustomProperty('move/sql', query.raw_sql)
+        layer = self.add_stored_layer(query, params, params['tables'][0])
+        if layer is not None:
             self.set_temporal_fields(layer)
             layer.temporalProperties().setLimitMode(
                 Qgis.VectorTemporalLimitMode.IncludeBeginIncludeEnd)
@@ -645,7 +594,7 @@ class Move:
             # it; a tcbuffer is the circle around the point whose radius is
             # interpolated by M in the same way. The map time is the clock time
             # of the temporal controller, which QGIS labels UTC, so it is read
-            # as the local time the fields of the view hold
+            # as the local time the fields of the layer hold
             map_time = ("to_datetime(format_date(@map_end_time, "
                         "'yyyy-MM-ddTHH:mm:ss.zzz'))")
             instant = 'start_point($geometry)'
@@ -674,29 +623,11 @@ class Move:
             layer.triggerRepaint()
             self.iface.layerTreeView().refreshLayerSymbology(layer.id())
 
+    # One layer per geometry type the values of the column take
     def add_tgeom_layer(self, db, query, params):
-        view_name = params['view_name']
-        uri = QgsDataSourceUri()
-        uri.setConnection(db['host'], db['port'], db['database'],
-                          db['username'], db['password'],
-                          QgsDataSourceUri.SslDisable)
-        uri.setDataSource(params['schema'], view_name, "move_geom")
-        uri.setKeyColumn("move_id")
-        uri.setSrid(str(params['srid']))
-        layer_name = query.column_names[params['col_id']]
-        # One layer per geometry type the values of the column take
-        for geom_type in sorted(params['geom_types']):
-            uri.setWkbType(QgsWkbTypes.parseType(geom_type))
-            layer = self.iface.addVectorLayer(uri.uri(), layer_name,
-                                              "postgres")
-            if not layer or not layer.isValid():
-                self.log(
-                    f"Failed to load layer {layer_name} from view {view_name}")
-                self.msg(f"Layer {layer_name} failed to load", Qgis.Critical)
-            else:
-                layer.setCustomProperty('move/schema', params['schema'])
-                layer.setCustomProperty('move/view_name', view_name)
-                layer.setCustomProperty('move/sql', query.raw_sql)
+        for table in params['tables']:
+            layer = self.add_stored_layer(query, params, table)
+            if layer is not None:
                 self.set_temporal_fields(layer)
 
     # The layers of temporal columns hold each value from move_start_t to

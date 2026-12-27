@@ -49,11 +49,15 @@ To refresh the available databases, simply close and re-open the plugin.
 #### Database requirements
 
 To work correctly, the plugin requires these database connections to have their username and password stored.  
-The plugin stores the layers of a query as materialized views in the database, named after an identifier of the QGIS project that the project file keeps.  
-Several projects, of one or several users, can therefore work on the same database, and the views of a saved project are found again when it is reopened.  
-Executing a query drops the views of the project that no layer of the project uses any more.  
-The views are created in the current schema of the connection, the first existing schema of its search path, on which the user needs the CREATE privilege.  
+The user needs the right to read the tables of the query, and no right to create anything: the plugin writes nothing in the database.  
 The tables of the query can be in any schema.
+
+#### Files of the layers
+
+The plugin keeps the rows of the layers of a query in GeoPackage files, in the folder `move` of the QGIS profile, with one folder per QGIS project named after an identifier that the project file keeps.  
+The layers of a saved project are therefore found again when it is reopened with the same profile, without the database.  
+Executing a query, or refreshing a layer, removes the files of the project that no layer of the project uses any more.  
+The files of a project that is never opened again stay until their folder is deleted.
 
 ### Execute Query
 
@@ -99,7 +103,7 @@ Each layer holds one feature per segment of the temporal geometries, carrying th
 
 ### Fast preview
 
-With *Fast preview* checked, the temporal point columns of the next executed query (*tgeompoint*, *tgeogpoint*, *tnpoint* and *tcbuffer*) are not loaded as layers and create no materialized view: the plugin reads their values from the database, decodes them once with PyMEOS, and draws the points directly on the map canvas at each frame of the temporal controller, at the same positions as the layer would, without a map render job.
+With *Fast preview* checked, the temporal point columns of the next executed query (*tgeompoint*, *tgeogpoint*, *tnpoint* and *tcbuffer*) are not loaded as layers and are kept in no file: the plugin reads their values from the database, decodes them once with PyMEOS, and draws the points directly on the map canvas at each frame of the temporal controller, at the same positions as the layer would, without a map render job.
 On the 5439 ship trips of one day of AIS data, 7.5 million instants, the points load in about 8 seconds, against about 67 seconds for the layer, and a frame takes about 12 ms to compute and draw, against about 290 ms for the layer.
 The points have no layer in the layers panel, so they cannot be identified, selected, styled, listed in an attribute table or printed in a layout, and they are not saved with the project; executing another query removes them.
 They follow the CRS of the map canvas, except for a *tcbuffer*, which Fast preview draws only when the canvas is in the CRS of its data and otherwise loads as a layer.
