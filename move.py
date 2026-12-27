@@ -52,6 +52,7 @@ from .move_query import MoveQuery
 from .move_query import TCIRCLE_TYPES
 from .move_query import TGEOM_CASTS
 from .move_task import MoveGeomTask
+from .move_task import MoveTripsTask
 from .move_task import MoveTTask
 from .move_trajectory_item import MoveTrajectoryItem
 
@@ -95,8 +96,8 @@ class Move:
 
         self.pluginIsActive = False
         self.dockwidget = None
-        # Fast preview canvas items by the name of the view they draw, each
-        # with the name of its query column
+        # Fast preview canvas items by a key ending with the identifier of
+        # their query, each with the name of its query column
         self._fast_items = {}
 
     # noinspection PyMethodMayBeStatic
@@ -357,8 +358,7 @@ class Move:
 
     # Drop unused materialized views
     def clean(self):
-        # The Fast preview items of the previous query hold their data in
-        # memory, so their views are dropped with the other unused ones
+        # The Fast preview items of the previous query go with its views
         self.clean_fast_items()
         select_sql = f"""
             select 'drop materialized view ' || quote_ident(nspname) || '.'
@@ -441,6 +441,24 @@ class Move:
             if not pending:
                 self.report_layers(query)
 
+        def tpoint_layer_task(col):
+            return MoveTTask(
+                f"Move: Creating tpoint view {col}", query,
+                self.project_id, self.db, col,
+                finished(self.add_tpoint_layer), failed)
+
+        # A column Fast preview cannot draw is drawn as a layer
+        def draw_trips(db, query, params):
+            reason = self.add_trips_item(query, params)
+            if reason:
+                name = query.column_names[params['col_id']]
+                self.msg(f"{reason}: {name} is drawn as a layer", Qgis.Warning)
+                start(tpoint_layer_task(params['col_id']))
+
+        def start(task):
+            pending.append(task)
+            self.tm.addTask(task)
+
         tasks = []
         if query.has_geom_columns():
             tasks.append(MoveGeomTask("Move: Creating geom view", query,
@@ -454,14 +472,15 @@ class Move:
                         f"Move: Creating tgeom view {col}", query,
                         self.project_id, self.db, col,
                         finished(self.add_tgeom_layer), failed))
-                else:
-                    tasks.append(MoveTTask(
-                        f"Move: Creating tpoint view {col}", query,
+                elif self.fast_preview_enabled():
+                    tasks.append(MoveTripsTask(
+                        f"Move: Reading temporal points {col}", query,
                         self.project_id, self.db, col,
-                        finished(self.add_tpoint_layer), failed))
-        pending.extend(tasks)
+                        finished(draw_trips), failed))
+                else:
+                    tasks.append(tpoint_layer_task(col))
         for task in tasks:
-            self.tm.addTask(task)
+            start(task)
 
     # State the layers a query created, found by the identifier of the query
     # that ends the names of their views
@@ -472,15 +491,15 @@ class Move:
                 f"_{query.id}")
         ]
         items = [
-            (name, item) for view_name, (name, item) in self._fast_items.items()
-            if view_name.endswith(f"_{query.id}")
+            (name, item) for key, (name, item) in self._fast_items.items()
+            if key.endswith(f"_{query.id}")
         ]
         if not layers and not items:
             self.msg("The query created no layer", Qgis.Warning)
             return
         names = [f"{layer.name()} ({layer.featureCount()} features)"
                  for layer in layers]
-        names += [f"{name} (Fast preview, {item.piece_count()} pieces)"
+        names += [f"{name} (Fast preview, {item.value_count()} values)"
                   for name, item in items]
         self.msg(f"The query created {len(names)} layers: {', '.join(names)}",
                  Qgis.Success)
@@ -518,20 +537,22 @@ class Move:
                     layer.setCustomProperty('move/view_name', view_name)
                     layer.setCustomProperty('move/sql', query.raw_sql)
 
+    # Draw the temporal points a #MoveTripsTask decoded, and answer why when
+    # Fast preview cannot
+    def add_trips_item(self, query, params):
+        if 'missing' in params:
+            return params['missing']
+        col_id = params['col_id']
+        try:
+            item = MoveTrajectoryItem(self.iface.mapCanvas(), params['trips'])
+        except NotImplementedError as e:
+            return str(e)
+        self._fast_items[f"trips_{col_id}_{query.id}"] = (
+            query.column_names[col_id], item)
+        return None
+
     def add_tpoint_layer(self, db, query, params):
         view_name = params['view_name']
-        if self.fast_preview_enabled():
-            name = query.column_names[params['col_id']]
-            try:
-                item = MoveTrajectoryItem(
-                    self.iface.mapCanvas(), db, params['schema'], view_name,
-                    params['srid'],
-                    query.column_types[params['col_id']] in TCIRCLE_TYPES)
-            except NotImplementedError as e:
-                self.msg(f"{e}: {name} is drawn as a layer", Qgis.Warning)
-            else:
-                self._fast_items[view_name] = (name, item)
-                return
         uri = QgsDataSourceUri()
         uri.setConnection(db['host'], db['port'], db['database'],
                           db['username'], db['password'],

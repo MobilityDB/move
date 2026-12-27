@@ -3,6 +3,8 @@ import uuid
 
 from qgis.PyQt.QtCore import QTimeZone
 
+from .move_trips import TripsReader
+
 
 # The name of the time zone of QGIS, whose local time the fields of the views
 # of the temporal columns hold: a date and time field of QGIS is a local time
@@ -267,6 +269,24 @@ class MoveQuery:
                 conn.commit()
         return schema, view_name, srid, geom_types
 
+    # The temporal points of a column, decoded by PyMEOS as they arrive, or None
+    # once canceled answers true; connects as #create_temporal_view does
+    def read_trips(self, db, col_id, canceled):
+        reader = TripsReader(self.column_types[col_id] in TCIRCLE_TYPES)
+        with psycopg.connect(
+                host=db['host'],
+                port=db['port'],
+                dbname=db['database'],
+                user=db['username'],
+                password=db['password']) as conn:
+            with conn.cursor(name='move_trips', binary=True) as cur:
+                cur.execute(self.get_trips_select_sql(col_id))
+                for wkb, in cur:
+                    if canceled():
+                        return None
+                    reader.add(wkb)
+        return reader.trips()
+
     def get_full_sql(self):
         sql_parts = []
         if self.has_with:
@@ -309,6 +329,27 @@ class MoveQuery:
             sql_parts.append(self.limit_sql)
             sql_parts.append(self.value_sql)
         return " ".join(sql_parts)
+
+    # The values of a temporal point column in WKB with their SRID, built as in
+    # #get_tpoint_select_sql; a tnpoint is converted in the database, which
+    # holds the network it moves on
+    def get_trips_select_sql(self, col_id):
+        sql_parts = []
+        if self.has_with:
+            sql_parts.append(self.with_sql)
+        sql_parts.append(self.select_sql)
+        sql_parts.append(self.columns_sql[col_id])
+        sql_parts.append(self.from_sql)
+        sql_parts.append(self.rest_sql)
+        if self.has_limit:
+            sql_parts.append(self.limit_sql)
+            sql_parts.append(self.value_sql)
+        inner_sql = " ".join(sql_parts)
+        name = self.column_names[col_id]
+        cast = ("::tgeompoint" if self.column_types[col_id] == 'tnpoint'
+                else "")
+        return (f"select asEWKB({name}{cast}) from ({inner_sql}) as move_rows "
+                f"where {name} is not null")
 
     def get_tpoint_select_sql(self, col_id):
         sql_parts = []

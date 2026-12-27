@@ -2,6 +2,8 @@ import psycopg
 
 from qgis.core import QgsTask
 
+from .move_trips import PyMeosMissing
+
 
 class MoveTask(QgsTask):
     def __init__(self, description, query, project_id, db, finished_fnc,
@@ -70,3 +72,30 @@ class MoveTTask(MoveTask):
             self.error_msg = e.diag.message_primary
             return False
         return True
+
+
+# As #MoveTTask, for the temporal points Fast preview draws: the task reads and
+# decodes the values of the column, without a view in the database
+class MoveTripsTask(MoveTask):
+    def __init__(self, description, query, project_id, db, col_id,
+                 finished_fnc, failed_fnc):
+        super(MoveTripsTask, self).__init__(description, query, project_id,
+                                            db, finished_fnc, failed_fnc)
+        self.col_id = col_id
+
+    def run(self):
+        self.result_params = {'col_id': self.col_id}
+        try:
+            self.result_params['trips'] = self.query.read_trips(
+                self.db, self.col_id, self.isCanceled)
+        except PyMeosMissing as e:
+            self.result_params['missing'] = str(e)
+        except psycopg.Error as e:
+            self.error_msg = e.diag.message_primary or str(e)
+            return False
+        except Exception as e:
+            # MEOS raises exceptions of its own, and one leaving the task would
+            # leave the query without an outcome
+            self.error_msg = str(e)
+            return False
+        return not self.isCanceled()
