@@ -35,7 +35,8 @@ attribute table or print layout.
 import numpy as np
 
 from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform,
-                       QgsGeometry, QgsProject)
+                       QgsDateTimeRange, QgsGeometry, QgsProject,
+                       QgsRectangle)
 from qgis.gui import QgsMapCanvasItem
 from qgis.PyQt.QtCore import QDateTime, QPointF, QRectF, Qt
 from qgis.PyQt.QtGui import QBrush, QColor, QPainter, QPen
@@ -117,6 +118,22 @@ class MoveTrajectoryItem(QgsMapCanvasItem):
         geom.transform(self._transform)
         out = np.frombuffer(bytes(geom.asWkb()), dtype=POINT_WKB, offset=9)
         return out['x'].copy(), out['y'].copy()
+
+    def extent(self):
+        """The rectangle of the instants in the CRS of the canvas."""
+        extent = QgsRectangle(*self._trips.extent)
+        if self._transform is None:
+            return extent
+        return self._transform.transformBoundingBox(extent)
+
+    def period(self):
+        """The range of the instants as the temporal controller states one:
+        the local time, labelled UTC, as #frame_msecs reads it back."""
+        start, end = self._trips.period
+        bounds = [QDateTime.fromMSecsSinceEpoch(t)
+                  for t in (start // 1000, -(-end // 1000))]
+        return QgsDateTimeRange(*(
+            QDateTime(t.date(), t.time(), Qt.UTC) for t in bounds))
 
     # ------------------------------------------------------------------
     # Positions at a frame

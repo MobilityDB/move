@@ -3,6 +3,7 @@ import psycopg
 from qgis.core import QgsTask
 
 from .move_trips import PyMeosMissing
+from .move_trips import read_trips_file
 
 
 class MoveTask(QgsTask):
@@ -99,3 +100,28 @@ class MoveTripsTask(MoveTask):
             self.error_msg = str(e)
             return False
         return not self.isCanceled()
+
+
+# As #MoveTripsTask, for the temporal points of a file
+class MoveFileTask(QgsTask):
+    def __init__(self, description, path, finished_fnc, failed_fnc):
+        super(MoveFileTask, self).__init__(description, QgsTask.CanCancel)
+        self.path = path
+        self.finished_fnc = finished_fnc
+        self.failed_fnc = failed_fnc
+        self.trips = None
+        self.error_msg = None
+
+    def run(self):
+        try:
+            self.trips = read_trips_file(self.path, self.isCanceled)
+        except (PyMeosMissing, OSError, ValueError) as e:
+            self.error_msg = str(e)
+            return False
+        return not self.isCanceled()
+
+    def finished(self, result):
+        if result:
+            self.finished_fnc(self.path, self.trips)
+        elif self.error_msg:
+            self.failed_fnc(self.error_msg)

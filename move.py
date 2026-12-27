@@ -27,6 +27,7 @@ from qgis.PyQt.QtCore import QTranslator
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
+from qgis.PyQt.QtWidgets import QFileDialog
 
 from qgis.core import Qgis
 from qgis.core import QgsApplication
@@ -51,6 +52,7 @@ from .move_dockwidget import MoveDockWidget
 from .move_query import MoveQuery
 from .move_query import TCIRCLE_TYPES
 from .move_query import TGEOM_CASTS
+from .move_task import MoveFileTask
 from .move_task import MoveGeomTask
 from .move_task import MoveTripsTask
 from .move_task import MoveTTask
@@ -193,6 +195,12 @@ class Move:
             icon_path,
             text=self.tr(u'Open Move Interface'),
             callback=self.run,
+            parent=self.iface.mainWindow())
+        self.add_action(
+            icon_path,
+            text=self.tr(u'Open Trips File'),
+            callback=self.open_trips_file,
+            add_to_toolbar=False,
             parent=self.iface.mainWindow())
 
     #--------------------------------------------------------------------------
@@ -550,6 +558,40 @@ class Move:
         self._fast_items[f"trips_{col_id}_{query.id}"] = (
             query.column_names[col_id], item)
         return None
+
+    def open_trips_file(self):
+        self.run()
+        path, _ = QFileDialog.getOpenFileName(
+            self.iface.mainWindow(), self.tr(u'Open Trips File'), '',
+            self.tr(u'Temporal points in hex WKB (*.hexwkb);;All files (*)'))
+        if path:
+            self.load_trips_file(path)
+
+    # Draw the temporal points of a file as Fast preview draws those of a query
+    def load_trips_file(self, path):
+        name = os.path.basename(path)
+
+        def failed(msg):
+            self.raise_error(f"{name}: {msg}")
+
+        self.tm.addTask(MoveFileTask(
+            f"Move: Reading {name}", path, self.add_trips_file, failed))
+
+    # The canvas and the temporal controller take the extent and the period of
+    # the file, which no layer states
+    def add_trips_file(self, path, trips):
+        self.clean_fast_items()
+        canvas = self.iface.mapCanvas()
+        item = MoveTrajectoryItem(canvas, trips)
+        name = os.path.basename(path)
+        self._fast_items[f"file_{path}"] = (name, item)
+        canvas.setExtent(item.extent())
+        canvas.refresh()
+        controller = canvas.temporalController()
+        if controller:
+            controller.setTemporalExtents(item.period())
+        self.msg(f"{name} (Fast preview, {item.value_count()} values)",
+                 Qgis.Success)
 
     def add_tpoint_layer(self, db, query, params):
         view_name = params['view_name']
