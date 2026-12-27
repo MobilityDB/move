@@ -1,8 +1,12 @@
 import psycopg
 
+from qgis.core import QgsBlockingNetworkRequest
 from qgis.core import QgsTask
+from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtNetwork import QNetworkRequest
 
 from .move_trips import PyMeosMissing
+from .move_trips import read_trips_collection
 from .move_trips import read_trips_file
 
 
@@ -125,3 +129,35 @@ class MoveFileTask(QgsTask):
             self.finished_fnc(self.path, self.trips)
         elif self.error_msg:
             self.failed_fnc(self.error_msg)
+
+
+# As #MoveFileTask, for the temporal points of a collection of MobilityAPI
+class MoveCollectionTask(MoveFileTask):
+    def run(self):
+        try:
+            self.trips = read_trips_collection(
+                self.path, self.get, self.isCanceled)
+        except (PyMeosMissing, OSError, ValueError) as e:
+            if not self.isCanceled():
+                self.error_msg = str(e)
+            return False
+        return not self.isCanceled()
+
+    # The bytes at a URL, by the network settings of QGIS: its proxy, its
+    # certificates and its time limit. A canceled task ends after the request
+    # in progress: a feedback canceled from another thread can leave the
+    # request waiting for ever
+    def get(self, url, media):
+        request = QNetworkRequest(QUrl(url))
+        request.setRawHeader(b'Accept', media.encode())
+        blocking = QgsBlockingNetworkRequest()
+        # Read from the server, not from the cache of QGIS, which answers a
+        # request made before with the value it had then
+        error = blocking.get(request, True)
+        if error != QgsBlockingNetworkRequest.NoError:
+            raise OSError(f"{url}: {blocking.errorMessage()}")
+        # A request that reaches the time limit can end without an error
+        if blocking.reply().attribute(
+                QNetworkRequest.HttpStatusCodeAttribute) is None:
+            raise OSError(f"{url}: no answer within the time limit of QGIS")
+        return bytes(blocking.reply().content())
