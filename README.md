@@ -105,6 +105,13 @@ The points have no layer in the layers panel, so they cannot be identified, sele
 They follow the CRS of the map canvas, except for a *tcbuffer*, which Fast preview draws only when the canvas is in the CRS of its data and otherwise loads as a layer.
 Temporal geometry columns are always loaded as layers.
 
+### Trips from a file
+
+*Open Trips File*, in the *Database > Move* menu, draws the temporal points of a file as *Fast preview* draws those of a query, without a database.
+The file holds one *tgeompoint* or *tgeogpoint* per line in extended hex WKB, as the function `asHexEWKB` of MobilityDB writes it.
+The map zooms to the trips and the temporal controller takes their period.
+Opening another file or executing a query removes the points.
+
 ### Refresh Layer
 
 The layers are related to the query that created them, but they are not updated automatically when the initial tables used in the query are updated. The *Refresh Layer* button refreshes the layer selected in the layers panel by re-executing the query that created it, and redraws the layers created from the same query column.

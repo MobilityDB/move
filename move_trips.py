@@ -102,9 +102,9 @@ class TripsReader:
         :raises ValueError: for no value, or values of several SRIDs
         """
         if not self._counts:
-            raise ValueError("the column holds no value")
+            raise ValueError("there is no value to draw")
         if len(self._srids) > 1:
-            raise ValueError(f"the column has multiple SRIDs: {sorted(self._srids)}")
+            raise ValueError(f"the values have multiple SRIDs: {sorted(self._srids)}")
         return Trips(self._srids.pop(), self._values,
                      np.concatenate(self._x), np.concatenate(self._y),
                      np.concatenate(self._t), np.array(self._counts),
@@ -166,6 +166,28 @@ class TripsReader:
             column.extend([value] * len(x))
 
 
+def read_trips_file(path, canceled=lambda: False):
+    """The temporal points of a file holding one value per line in extended
+    hex WKB, as asHexEWKB writes them, decoded as #read_trips of #MoveQuery
+    decodes the values of a column, or None when canceled.
+
+    :raises ValueError: naming the first line that holds no temporal point
+    """
+    reader = TripsReader()
+    with open(path, encoding='ascii', errors='replace') as lines:
+        for number, line in enumerate(lines, 1):
+            if canceled():
+                return None
+            if not line.strip():
+                continue
+            try:
+                reader.add(bytes.fromhex(line))
+            except Exception as e:
+                # MEOS raises exceptions of its own
+                raise ValueError(f"line {number}: {e}") from e
+    return reader.trips()
+
+
 class Trips:
     """The instants of temporal points as arrays, one row per sequence, as
     #Arrays holds them."""
@@ -195,6 +217,12 @@ class Trips:
     def period(self):
         """The first and last timestamps, in microseconds since the epoch."""
         return int(self._start.min()), int(self._end.max())
+
+    @property
+    def extent(self):
+        """The least and greatest coordinates: x, y, x, y."""
+        return tuple(float(v) for v in (self._x.min(), self._y.min(),
+                                        self._x.max(), self._y.max()))
 
     def positions(self, frame_start, frame_end):
         """The points drawn in the frame between two timestamps, in
