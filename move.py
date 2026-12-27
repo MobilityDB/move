@@ -556,7 +556,11 @@ class Move:
             # seconds since the start of the piece, within the bounds of the
             # piece; an instant is drawn while the map time range contains
             # it; a tcbuffer is the circle around the point whose radius is
-            # interpolated by M in the same way
+            # interpolated by M in the same way. The map time is the clock time
+            # of the temporal controller, which QGIS labels UTC, so it is read
+            # as the local time the fields of the view hold
+            map_time = ("to_datetime(format_date(@map_end_time, "
+                        "'yyyy-MM-ddTHH:mm:ss.zzz'))")
             instant = 'start_point($geometry)'
             moving = 'line_interpolate_point_by_m($geometry, @t)'
             symbol_type = 'Marker'
@@ -570,7 +574,7 @@ class Move:
                 'SymbolType':
                 symbol_type,
                 'geometryModifier':
-                'with_variable(\'t\', (epoch(@map_end_time) - epoch("move_start_t")) / 1000,\n'
+                f'with_variable(\'t\', (epoch({map_time}) - epoch("move_start_t")) / 1000,\n'
                 '  with_variable(\'d\', (epoch("move_end_t") - epoch("move_start_t")) / 1000,\n'
                 '    if(@d = 0,\n'
                 f'      {instant},\n'

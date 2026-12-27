@@ -83,6 +83,7 @@ PostGIS geometry columns create up to three layers depending on the geometry typ
 MobilityDB *tgeompoint*, *tgeogpoint*, *tnpoint* or *tcbuffer* columns will result in a QGIS layer each.  
 These layers are marked as temporal, and can be explored using the temporal controller in QGIS. (View->Panels->Temporal Controller Panel)  
 For a fluid animation, set the step to a small interval and the frame rate to 60.
+The clock of the temporal controller shows the local time of the computer QGIS runs on, whatever the time zone of the database.
 
 Each layer holds one feature per chunk of at most 32 segments of a sequence of the temporal points, one per segment of a sequence with step interpolation, and one per instant, and draws each point at its position at the end of the current frame of the temporal controller.
 The position is interpolated linearly between the two instants of the chunk around the frame, so a *tgeogpoint* moves along the straight line in longitude and latitude between two instants rather than along the great circle.

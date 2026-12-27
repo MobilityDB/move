@@ -68,6 +68,13 @@ def msecs(timestamp):
     return QDateTime(timestamp).toMSecsSinceEpoch()
 
 
+def frame_msecs(time):
+    """The milliseconds since the epoch of a bound of a frame, whose clock time
+    is read as a local date and time, as #msecs reads the fields: the temporal
+    controller of QGIS labels it UTC."""
+    return QDateTime(time.date(), time.time()).toMSecsSinceEpoch()
+
+
 class MoveTrajectoryItem(QgsMapCanvasItem):
 
     def __init__(self, canvas, db, schema, view_name, srid, circles):
@@ -242,8 +249,8 @@ class MoveTrajectoryItem(QgsMapCanvasItem):
         trange = self._canvas.temporalRange()
         if not trange.begin().isValid() or not trange.end().isValid():
             return
-        x, y, r = self.positions(trange.begin().toMSecsSinceEpoch(),
-                                 trange.end().toMSecsSinceEpoch())
+        x, y, r = self.positions(frame_msecs(trange.begin()),
+                                 frame_msecs(trange.end()))
         if len(x) == 0:
             return
         # The affine map from map coordinates to pixels of the canvas
