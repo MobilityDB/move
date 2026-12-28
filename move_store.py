@@ -30,11 +30,12 @@ a saved project opens with its layers.
 
 import os
 
-import psycopg
 from osgeo import ogr
 from osgeo import osr
 
 from qgis.core import QgsApplication
+
+from .move_connection import connect
 
 # The type and subtype of a field and the expression reading it from a column, by
 # the type of the column; an array is read as JSON and a column of any other
@@ -261,12 +262,7 @@ def store_rows(path, db, sql, columns, geom_columns, own_type=False,
     store = None
     done = False
     try:
-        with psycopg.connect(
-                host=db['host'],
-                port=db['port'],
-                dbname=db['database'],
-                user=db['username'],
-                password=db['password']) as conn:
+        with connect(db) as conn:
             with conn.cursor(name='move_rows', binary=True) as cur:
                 cur.itersize = 5000
                 cur.execute(
