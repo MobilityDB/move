@@ -3,6 +3,7 @@ import uuid
 
 from qgis.PyQt.QtCore import QTimeZone
 
+from .move_connection import connect
 from .move_store import store_rows
 from .move_trips import TripsReader
 
@@ -126,22 +127,14 @@ class MoveQuery:
     def resolve_types(self, db):
         sql = self.get_typeof_sql()
         types = None
-        with psycopg.connect(
-                host=db['host'],
-                port=db['port'],
-                dbname=db['database'],
-                user=db['username'],
-                password=db['password']) as conn:
-            with conn.cursor() as cur:
-                try:
-                    cur.execute(sql)
-                    types = list(cur.fetchone())
-                except psycopg.Error as e:
-                    self.error_msg = e.diag.message_primary
-                except TypeError:
-                    self.error_msg = "Query returned 0 tuples"
-                    self.returned_no_rows = True
-                conn.commit()
+        try:
+            with connect(db) as conn:
+                types = list(conn.execute(sql).fetchone())
+        except psycopg.Error as e:
+            self.error_msg = e.diag.message_primary or str(e)
+        except TypeError:
+            self.error_msg = "Query returned 0 tuples"
+            self.returned_no_rows = True
         if types is not None:
             self.column_types = types
             return True
@@ -209,12 +202,7 @@ class MoveQuery:
     # once canceled answers true; connects as #store_rows does
     def read_trips(self, db, col_id, canceled):
         reader = TripsReader(self.column_types[col_id] in TCIRCLE_TYPES)
-        with psycopg.connect(
-                host=db['host'],
-                port=db['port'],
-                dbname=db['database'],
-                user=db['username'],
-                password=db['password']) as conn:
+        with connect(db) as conn:
             with conn.cursor(name='move_trips', binary=True) as cur:
                 cur.execute(self.get_trips_select_sql(col_id))
                 for wkb, in cur:
