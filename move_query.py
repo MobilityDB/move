@@ -36,109 +36,73 @@ TEMPORAL_TYPES = list(TPOINT_CASTS) + TCIRCLE_TYPES + list(TGEOM_CASTS)
 TPOINT_CHUNK_SEGMENTS = 32
 
 
+# Names the queries of the plugin and the tables of a GeoPackage use, which a
+# column of the user takes with a number
+OWN_NAMES = ('move_id', 'move_geom', 'move_start_t', 'move_end_t',
+             'move_lower_inc', 'move_upper_inc', 'move_radius', 'move_tpoint',
+             'move_seq', 'move_piece', 'move_points', 'move_radii', 'move_inst',
+             'move_m', 'move_k', 'move_n', 'move_tgeom', 'move_seg')
+
+
+# The names of the columns, each told apart from those before it and from the
+# names of the plugin, without regard to case, as a GeoPackage tells names apart
+def distinct_names(names):
+    taken = set(OWN_NAMES)
+    distinct = []
+    for name in names:
+        candidate, n = name, 1
+        while candidate.lower() in taken:
+            n += 1
+            candidate = f"{name}_{n}"
+        taken.add(candidate.lower())
+        distinct.append(candidate)
+    return distinct
+
+
+def quoted(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+# A query of the user, which PostgreSQL alone reads: every query of the plugin
+# takes its rows from it as a subquery
 class MoveQuery:
     def __init__(self, raw_sql):
         super(MoveQuery, self).__init__()
         self.id = uuid.uuid4().hex[:12]
         self.raw_sql = raw_sql
-        self.is_valid = True
         self.returned_no_rows = False
-        self.parse_raw_query()
+        self.error_msg = None
 
-    # Parses the query into 7 parts:
-    # 1: with_sql (optional)
-    # 2: select_sql ("select")
-    # 3: full_columns_sql (to parse later)
-    # 4: from_sql ("from")
-    # 5: rest_sql (what comes after from)
-    # 6: limit_sql ("limit", optional)
-    # 7: value_sql (limit value, optional)
-    def parse_raw_query(self):
-        sql = " ".join(self.raw_sql.split()).replace(";", "")
-        sql = sql.lower()
-        n = sql.count("select")
-        i = 0
-        prev_b, prev_s, prev_e = "", "", sql
-        while i < n:
-            b, s, e = prev_e.partition("select")
-            b = prev_b + prev_s + b
-            if b.count("(") == b.count(")") and e.count("(") == e.count(")"):
-                break
-            i += 1
-            prev_b, prev_s, prev_e = b, s, e
-        if i == n:
-            self.is_valid = False
-            return
-        self.has_with = bool(b)
-        self.with_sql = b.strip()
-        self.select_sql = s.strip()
-        columns, from_sql, rest = e.partition("from")
-        self.full_columns_sql = columns.strip()
-        self.parse_columns()
-        self.from_sql = from_sql.strip()
-        rest, limit, value = rest.partition("limit")
-        self.rest_sql = rest.strip()
-        self.has_limit = bool(limit)
-        self.limit_sql = limit.strip()
-        self.value_sql = value.strip()
-        if self.has_limit and not self.value_sql.isnumeric():
-            self.is_valid = False
+    # The query as a subquery; the lines around it end a comment of the user
+    def subquery(self):
+        return f"(\n{self.raw_sql.rstrip().rstrip(';')}\n) as move_query"
 
-    def parse_columns(self):
-        columns_sql = self.full_columns_sql
-        columns = []
-        next_column = ""
-        while True:
-            a, b, columns_sql = columns_sql.partition(",")
-            next_column += a
-            if next_column.count("(") == next_column.count(")"):
-                columns.append(next_column.strip())
-                next_column = ""
-            else:
-                next_column += b
-            if not columns_sql:
-                break
-        if next_column:
-            self.is_valid = False
-            return
-        self.columns_sql = columns
-        self.columns_parse()
-
-    def columns_parse(self):
-        columns = self.columns_sql
-        names = []
-        functions = []
-        for col in columns:
-            rest, _, name = col.partition("as")
-            functions.append(rest.strip())
-            if not name:
-                name, _, rest = rest.partition("(")
-                if not rest:
-                    rest, _, name = name.partition(".")
-                    if not name:
-                        name = rest
-            if name.strip() == "*":
-                self.is_valid = False
-                return
-            names.append(name.strip())
-        self.column_functions = functions
-        self.column_names = names
-
+    # Ask the database for the name and the type of each column, and whether
+    # there is a row
     def resolve_types(self, db):
-        sql = self.get_typeof_sql()
-        types = None
         try:
             with connect(db) as conn:
-                types = list(conn.execute(sql).fetchone())
+                described = conn.execute(
+                    f"select * from {self.subquery()} limit 0").description
+                types = conn.execute(
+                    "select oid::regtype::text from unnest(%s::oid[]) "
+                    "with ordinality as types (oid, i) order by i",
+                    ([column.type_code for column in described],)).fetchall()
+                row = conn.execute(
+                    f"select 1 from {self.subquery()} limit 1").fetchone()
         except psycopg.Error as e:
             self.error_msg = e.diag.message_primary or str(e)
-        except TypeError:
+            return False
+        if row is None:
             self.error_msg = "Query returned 0 tuples"
             self.returned_no_rows = True
-        if types is not None:
-            self.column_types = types
-            return True
-        return False
+            return False
+        self.column_names = distinct_names(
+            [column.name for column in described])
+        # The names as SQL writes them
+        self.columns = [quoted(name) for name in self.column_names]
+        self.column_types = [name for name, in types]
+        return True
 
     def get_column_ids_by_type(self, types, inclusive=True):
         if isinstance(types, str):
@@ -168,14 +132,14 @@ class MoveQuery:
 
     # The name and type of each column that is neither spatial nor temporal
     def fields(self):
-        return [(self.column_names[i], self.column_types[i])
+        return [(self.columns[i], self.column_types[i])
                 for i in self.other_cols()]
 
     # Keep the geometry columns, or the temporal column of an identifier, in a
     # GeoPackage, and answer its tables, or None once canceled answers true
     def store(self, path, db, col_id, canceled):
         if col_id is None:
-            names = [self.column_names[col] for col in self.geom_cols()]
+            names = [self.columns[col] for col in self.geom_cols()]
             return store_rows(path, db, self.get_geom_select_sql(),
                               self.fields(), [(name, name) for name in names],
                               canceled=canceled)
@@ -193,7 +157,7 @@ class MoveQuery:
         else:
             sql = self.get_tgeom_select_sql(col_id)
         return store_rows(path, db, sql, fields,
-                          [('move_geom', self.column_names[col_id])],
+                          [('move_geom', self.columns[col_id])],
                           own_type=moving,
                           indexed=[name for name, _ in times],
                           canceled=canceled)
@@ -211,94 +175,30 @@ class MoveQuery:
                     reader.add(wkb)
         return reader.trips()
 
-    def get_full_sql(self):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        sql_parts.append(", ".join(self.columns_sql))
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        if self.has_limit:
-            sql_parts.append(self.limit_sql)
-            sql_parts.append(self.value_sql)
-        return " ".join(sql_parts)
-
-    def get_typeof_sql(self):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        typeof_columns = [f"pg_typeof({col})" for col in self.column_functions]
-        sql_parts.append(", ".join(typeof_columns))
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        sql_parts.append("limit 1")
-        return " ".join(sql_parts)
+    # The columns of the given identifiers, after others of the plugin
+    def get_select_sql(self, ids, own_columns=()):
+        selected = [*own_columns, *(self.columns[i] for i in ids)]
+        return (f"select {', '.join(selected)} from {self.subquery()} "
+                f"({', '.join(self.columns)})")
 
     def get_geom_select_sql(self):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        cols = ['row_number() over () as move_id']
-        cols.extend([
-            col for i, col in enumerate(self.columns_sql)
-            if i in self.other_cols() or i in self.geom_cols()
-        ])
-        sql_parts.append(", ".join(cols))
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        if self.has_limit:
-            sql_parts.append(self.limit_sql)
-            sql_parts.append(self.value_sql)
-        return " ".join(sql_parts)
+        return self.get_select_sql(sorted(self.other_cols() + self.geom_cols()),
+                                   ['row_number() over () as move_id'])
 
     # The values of a temporal point column in WKB with their SRID, built as in
     # #get_tpoint_select_sql; a tnpoint is converted in the database, which
     # holds the network it moves on
     def get_trips_select_sql(self, col_id):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        sql_parts.append(self.columns_sql[col_id])
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        if self.has_limit:
-            sql_parts.append(self.limit_sql)
-            sql_parts.append(self.value_sql)
-        inner_sql = " ".join(sql_parts)
-        name = self.column_names[col_id]
+        name = self.columns[col_id]
         cast = ("::tgeompoint" if self.column_types[col_id] == 'tnpoint'
                 else "")
-        return (f"select asEWKB({name}{cast}) from ({inner_sql}) as move_rows "
+        return (f"select asEWKB({name}{cast}) from "
+                f"({self.get_select_sql([col_id])}) as move_rows "
                 f"where {name} is not null")
 
     def get_tpoint_select_sql(self, col_id):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        inner_cols = [
-            col for i, col in enumerate(self.columns_sql)
-            if i in self.other_cols() or i == col_id
-        ]
-        sql_parts.append(", ".join(inner_cols))
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        if self.has_limit:
-            sql_parts.append(self.limit_sql)
-            sql_parts.append(self.value_sql)
-        inner_sql = " ".join(sql_parts)
-        cols = [
-            col for i, col in enumerate(self.column_names)
-            if i in self.other_cols()
-        ]
-        cols = ", ".join(cols)
-        if cols:
-            # add trailing comma if we have additional colums to fetch
-            cols = cols + ", "
+        inner_sql = self.get_select_sql(sorted(self.other_cols() + [col_id]))
+        cols = "".join(f"{self.columns[i]}, " for i in self.other_cols())
         # The coordinates are read from tgeompoint values, and from the center
         # and radius of tcbuffer values
         col_type = self.column_types[col_id]
@@ -330,7 +230,7 @@ class MoveQuery:
             {inner_sql}
         ), temp_2 as (
             select {cols}
-                {self.column_names[col_id]}{cast} as move_tpoint
+                {self.columns[col_id]}{cast} as move_tpoint
             from temp_1
         ), temp_3 as (
             select {cols}
@@ -389,29 +289,8 @@ class MoveQuery:
         return sql
 
     def get_tgeom_select_sql(self, col_id):
-        sql_parts = []
-        if self.has_with:
-            sql_parts.append(self.with_sql)
-        sql_parts.append(self.select_sql)
-        inner_cols = [
-            col for i, col in enumerate(self.columns_sql)
-            if i in self.other_cols() or i == col_id
-        ]
-        sql_parts.append(", ".join(inner_cols))
-        sql_parts.append(self.from_sql)
-        sql_parts.append(self.rest_sql)
-        if self.has_limit:
-            sql_parts.append(self.limit_sql)
-            sql_parts.append(self.value_sql)
-        inner_sql = " ".join(sql_parts)
-        cols = [
-            col for i, col in enumerate(self.column_names)
-            if i in self.other_cols()
-        ]
-        cols = ", ".join(cols)
-        if cols:
-            # add trailing comma if we have additional colums to fetch
-            cols = cols + ", "
+        inner_sql = self.get_select_sql(sorted(self.other_cols() + [col_id]))
+        cols = "".join(f"{self.columns[i]}, " for i in self.other_cols())
 
         # One row per segment, holding the value of the segment from move_start_t
         # to move_end_t; an instant is a segment with equal start and end timestamps
@@ -424,7 +303,7 @@ class MoveQuery:
                     then array[move_tgeom] else segments(move_tgeom) end) as move_seg
             from (
                 select {cols}
-                    {self.column_names[col_id]} as move_tgeom
+                    {self.columns[col_id]} as move_tgeom
                 from tracks
             ) shifted
         )
@@ -438,7 +317,4 @@ class MoveQuery:
         return sql
 
     def __str__(self):
-        if not self.is_valid:
-            return self.raw_sql
-        else:
-            return self.get_full_sql()
+        return self.raw_sql

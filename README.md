@@ -63,6 +63,8 @@ The files of a project that is never opened again stay until their folder is del
 
 To use the plugin, simply write a SELECT query in the textbox and press the *Execute Query* button to execute it.  
 The plugin will create layers for each spatial or spatio-temporal column returned by the query.  
+PostgreSQL alone reads the query, so any SELECT query works, `select *` and comments included; its rows are taken from it as a subquery.  
+A column with the name of one before it, without regard to case, takes the name with a number, as in `trip_2`.  
 
 Since some queries can be long to execute, all queries are run in the background.  
 Checking if a query is still being run can be done by looking at the running tasks at the bottom of the QGIS window.  
