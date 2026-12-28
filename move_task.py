@@ -139,6 +139,6 @@ class MoveCollectionTask(MoveFileTask):
             raise OSError(f"{url}: {blocking.errorMessage()}")
         # A request that reaches the time limit can end without an error
         if blocking.reply().attribute(
-                QNetworkRequest.HttpStatusCodeAttribute) is None:
+                QNetworkRequest.Attribute.HttpStatusCodeAttribute) is None:
             raise OSError(f"{url}: no answer within the time limit of QGIS")
         return bytes(blocking.reply().content())
