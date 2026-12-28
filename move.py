@@ -37,8 +37,6 @@ from qgis.core import QgsMessageLog
 from qgis.core import QgsProject
 from qgis.core import QgsVectorLayerTemporalProperties
 
-# Initialize Qt resources from file resources.py
-from .resources import *
 
 # Import the code for the DockWidget
 import os.path
@@ -188,7 +186,7 @@ class Move:
     def initGui(self):
         """Create the menu entries and toolbar icons inside the QGIS GUI."""
 
-        icon_path = ':/plugins/move/icon.png'
+        icon_path = os.path.join(os.path.dirname(__file__), 'icon.png')
         self.add_action(
             icon_path,
             text=self.tr(u'Open Move Interface'),
@@ -261,7 +259,7 @@ class Move:
 
             # connects
             self.dockwidget.closingPlugin.connect(self.onClosePlugin)
-            self.dockwidget.combo_database.activated[str].connect(
+            self.dockwidget.combo_database.textActivated.connect(
                 self.onDbChanged)
             self.dockwidget.button_execute.clicked.connect(self.execute)
             self.dockwidget.button_refresh.clicked.connect(self.refresh)
@@ -271,7 +269,8 @@ class Move:
 
             # show the dockwidget
             # TODO: fix to allow choice of dock location
-            self.iface.addDockWidget(Qt.BottomDockWidgetArea, self.dockwidget)
+            self.iface.addDockWidget(
+                Qt.DockWidgetArea.BottomDockWidgetArea, self.dockwidget)
             self.dockwidget.show()
 
     # The identifier naming the folder of the files of the current project,

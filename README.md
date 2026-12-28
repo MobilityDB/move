@@ -6,7 +6,7 @@ This plugin allows users to query [MobilityDB](https://github.com/MobilityDB/Mob
 
 ## Prerequisites
 
- - [QGIS](https://www.qgis.org/en/site/) 3.40 or later
+ - [QGIS](https://www.qgis.org/en/site/) 3.40 or later, QGIS 4 included
  - [MobilityDB](https://github.com/MobilityDB/MobilityDB)
  - For *Fast preview*, [PyMEOS-CFFI](https://github.com/MobilityDB/PyMEOS-CFFI) 1.4 in the Python of QGIS; without it, *Fast preview* loads its columns as layers
 
@@ -89,6 +89,7 @@ MobilityDB *tgeompoint*, *tgeogpoint*, *tnpoint* or *tcbuffer* columns will resu
 These layers are marked as temporal, and can be explored using the temporal controller in QGIS. (View->Panels->Temporal Controller Panel)  
 For a fluid animation, set the step to a small interval and the frame rate to 60.
 The clock of the temporal controller shows the local time of the computer QGIS runs on, whatever the time zone of the database.
+In QGIS 4, *Set to Full Range* of the temporal controller shifts the range of any layer by the offset of the local time to UTC ([QGIS issue 67496](https://github.com/qgis/QGIS/issues/67496)), and the layers then draw nothing: type the start and the end of the range instead. *Fast preview* sets the range itself and is not affected.
 
 Each layer holds one feature per chunk of at most 32 segments of a sequence of the temporal points, one per segment of a sequence with step interpolation, and one per instant, and draws each point at its position at the end of the current frame of the temporal controller.
 The position is interpolated linearly between the two instants of the chunk around the frame, so a *tgeogpoint* moves along the straight line in longitude and latitude between two instants rather than along the great circle.

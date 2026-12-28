@@ -6,6 +6,7 @@
 [general]
 name=MOVE - MobilityDB
 qgisMinimumVersion=3.40
+qgisMaximumVersion=4.99
 description=QGIS Plugin to display MobilityDB query results
 version=@MOVE_VERSION@
 author=MobilityDB

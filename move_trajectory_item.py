@@ -133,7 +133,7 @@ class MoveTrajectoryItem(QgsMapCanvasItem):
         bounds = [QDateTime.fromMSecsSinceEpoch(t)
                   for t in (start // 1000, -(-end // 1000))]
         return QgsDateTimeRange(*(
-            QDateTime(t.date(), t.time(), Qt.UTC) for t in bounds))
+            QDateTime(t.date(), t.time(), Qt.TimeSpec.UTC) for t in bounds))
 
     # ------------------------------------------------------------------
     # Positions at a frame
@@ -177,9 +177,9 @@ class MoveTrajectoryItem(QgsMapCanvasItem):
         px = o.x() + dx * (ex.x() - o.x()) + dy * (ey.x() - o.x())
         py = o.y() + dx * (ex.y() - o.y()) + dy * (ey.y() - o.y())
 
-        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setBrush(QBrush(POINT_COLOR))
-        painter.setPen(QPen(Qt.NoPen))
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
         if self._circles:
             radii = r / m2p.mapUnitsPerPixel()
         else:

@@ -1,5 +1,0 @@
-<RCC>
-    <qresource prefix="/plugins/move" >
-        <file>icon.png</file>
-    </qresource>
-</RCC>
