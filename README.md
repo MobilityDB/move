@@ -23,6 +23,28 @@ pbt deploy -y
  4. In QGIS, go to Plugins->Manage and Install Plugins->Installed, and check the box next to the plugin.
 ![Manage and Install Plugin](img/manage_and_install_plugins.png "Install Move plugin")
 
+### PyMEOS-CFFI for Fast preview
+
+*Fast preview* reads the trips with PyMEOS-CFFI, which the Python of QGIS loads from the packages of the user.
+
+ 1. On GitHub, signed in, open the latest successful run of [Build the wheels](https://github.com/MobilityDB/PyMEOS-CFFI/actions/workflows/build_wheels.yml?query=branch%3Amaster+is%3Asuccess) of PyMEOS-CFFI, download the artifact of your system and unzip it: `pymeos_cffi-wheels-windows-latest` for Windows, `pymeos_cffi-wheels-macos-15` for macOS 15 or later on Apple silicon, `pymeos_cffi-wheels-macos-15-intel` for the same on Intel, `pymeos_cffi-wheels-ubuntu-latest` for Linux on x86-64. It holds one file `.whl`.
+ 2. Install that file with the pip of QGIS, which adds beside it only the packages QGIS does not hold. In the commands, `<file>` is the path of the file.
+
+    On Windows, in the *OSGeo4W Shell* that comes with QGIS:
+    ```shell
+    python -m pip install --user "<file>"
+    ```
+    On macOS, in the Terminal, where `QGIS.app` is the name of the application of QGIS in the folder *Applications*:
+    ```shell
+    APP=/Applications/QGIS.app/Contents
+    PYTHONHOME=$APP/Frameworks $APP/MacOS/python3.12 -m pip install --user "<file>"
+    ```
+    On Linux, with the Python that QGIS runs in; where the distribution manages its packages, pip also asks for the option `--break-system-packages`:
+    ```shell
+    python3 -m pip install --user "<file>"
+    ```
+ 3. Start QGIS again.
+
 
 ## Using the plugin
 
