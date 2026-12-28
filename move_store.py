@@ -280,7 +280,8 @@ def store_rows(path, db, sql, columns, geom_columns, own_type=False,
         found = {table.column for table in tables}
         for _, name in geom_columns:
             if folded(name) not in found:
-                raise ValueError(f"Column {name} has no geometry a layer shows")
+                raise ValueError(
+                    f"Column {folded(name)} has no geometry a layer shows")
         done = True
         return tables
     finally:

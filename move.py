@@ -385,14 +385,8 @@ class Move:
         raw_sql = self.dockwidget.input_text.toPlainText()
         if raw_sql:
             query = MoveQuery(raw_sql)
-            if not query.is_valid:
-                self.log(f"Invalid Query: {query}")
-                self.msg("The plugin cannot read the query: it needs a "
-                         "SELECT query that names each of its columns",
-                         Qgis.Warning)
-            else:
-                self.log(f"Running Query: {query}")
-                self.run_query(query)
+            self.log(f"Running Query: {query}")
+            self.run_query(query)
         self.set_execute_enabled(True)
 
     def run_query(self, query):
