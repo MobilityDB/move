@@ -1,3 +1,5 @@
+import os
+
 import psycopg
 
 from qgis.core import QgsBlockingNetworkRequest
@@ -5,6 +7,7 @@ from qgis.core import QgsTask
 from qgis.PyQt.QtCore import QUrl
 from qgis.PyQt.QtNetwork import QNetworkRequest
 
+from .move_store import project_folder
 from .move_trips import PyMeosMissing
 from .move_trips import read_trips_collection
 from .move_trips import read_trips_file
@@ -29,58 +32,36 @@ class MoveTask(QgsTask):
             self.failed_fnc(self.error_msg)
 
 
-class MoveGeomTask(MoveTask):
-    def __init__(self, description, query, project_id, db, finished_fnc,
-                 failed_fnc):
-        super(MoveGeomTask, self).__init__(description, query, project_id,
-                                           db, finished_fnc, failed_fnc)
-
-    def run(self):
-        try:
-            schema, view_name, col_names, srids, geom_types = self.query.create_geom_view(
-                self.project_id, self.db)
-            self.result_params = {
-                'schema': schema,
-                'view_name': view_name,
-                'col_names': col_names,
-                'srids': srids,
-                'geom_types': geom_types
-            }
-        except psycopg.Error as e:
-            self.error_msg = str(e)
-            return False
-        except ValueError as e:
-            self.error_msg = str(e)
-            return False
-        return True
-
-
-class MoveTTask(MoveTask):
+# Keeps the geometry columns of a query, or one temporal column of it, in a
+# GeoPackage
+class MoveStoreTask(MoveTask):
     def __init__(self, description, query, project_id, db, col_id,
                  finished_fnc, failed_fnc):
-        super(MoveTTask, self).__init__(description, query, project_id, db,
-                                        finished_fnc, failed_fnc)
+        super(MoveStoreTask, self).__init__(description, query, project_id,
+                                            db, finished_fnc, failed_fnc)
         self.col_id = col_id
 
     def run(self):
+        name = 'geom' if self.col_id is None else str(self.col_id)
+        path = os.path.join(project_folder(self.project_id),
+                            f"{self.query.id}_{name}.gpkg")
         try:
-            schema, view_name, srid, geom_types = self.query.create_temporal_view(
-                self.project_id, self.db, self.col_id)
-            self.result_params = {
-                'schema': schema,
-                'col_id': self.col_id,
-                'view_name': view_name,
-                'srid': srid,
-                'geom_types': geom_types
-            }
+            tables = self.query.store(path, self.db, self.col_id,
+                                      self.isCanceled)
         except psycopg.Error as e:
-            self.error_msg = e.diag.message_primary
+            self.error_msg = e.diag.message_primary or str(e)
             return False
-        return True
+        except (OSError, RuntimeError, ValueError) as e:
+            # GDAL raises RuntimeError where its exceptions are in use
+            self.error_msg = str(e)
+            return False
+        self.result_params = {
+            'col_id': self.col_id, 'path': path, 'tables': tables}
+        return tables is not None
 
 
-# As #MoveTTask, for the temporal points Fast preview draws: the task reads and
-# decodes the values of the column, without a view in the database
+# As #MoveStoreTask, for the temporal points Fast preview draws: the task reads
+# and decodes the values of the column, without a file
 class MoveTripsTask(MoveTask):
     def __init__(self, description, query, project_id, db, col_id,
                  finished_fnc, failed_fnc):
