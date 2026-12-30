@@ -44,8 +44,10 @@ from qgis.PyQt.QtGui import QBrush, QColor, QPainter, QPen
 
 # A 2D point in WKB, as the members of a MultiPoint
 POINT_WKB = np.dtype([('order', 'u1'), ('type', '<u4'), ('x', '<f8'), ('y', '<f8')])
-POINT_COLOR = QColor(255, 60, 60, 200)
-POINT_RADIUS_PX = 3
+# The color and the size of the points in the browser viewers of the ecosystem, without their border,
+# which makes drawing them a quarter slower
+POINT_COLOR = QColor(23, 120, 190, 230)
+POINT_RADIUS_PX = 4
 
 
 def frame_msecs(time):
